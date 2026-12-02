@@ -11,7 +11,7 @@
 from typing import List, Tuple, Union
 
 import torch
-from .device import device
+from .device import device, keep_dpt_autocast_in_trace
 import torch.nn as nn
 
 
@@ -158,12 +158,10 @@ class DPTHead(nn.Module):
         Returns:
             Tensor or Tuple[Tensor, Tensor]: Feature maps or (predictions, confidence).
         """
-        # NOTE: the DPT head autocast is intentionally NOT kept during export (no
-        # `keep_autocast_in_trace()`): its Resize/interpolation ops have no bf16 kernel in
-        # a strongly-typed TensorRT build. Exporting the head in fp32 both fixes the build
-        # and matches eager's `out.float()` head precision; the head is small (not the
-        # refiner-correlation bottleneck), so the speed cost is negligible.
-        with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=not torch.jit.is_tracing()):
+        # NOTE: by default the DPT head autocast is NOT kept during export, so the head is
+        # exported in fp32. `set_keep_dpt_autocast_in_trace(True)` exports it in bf16 like
+        # eager; `custom_interpolate` then runs the Resize ops in fp32 for TensorRT.
+        with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=not torch.jit.is_tracing() or keep_dpt_autocast_in_trace()):
             assert not isinstance(aggregated_tokens_list_or_tokens, torch.Tensor), (
                 "aggregated_tokens_list_or_tokens should be a list of tensors"
             )
@@ -202,7 +200,7 @@ class DPTHead(nn.Module):
                 x = self.projects[dpt_idx](x)
                 if self.pos_embed:
                     x = self._apply_pos_embed(x, W, H)
-                x = self.resize_layers[dpt_idx](x)
+                x = _resize_layer_forward(self.resize_layers[dpt_idx], x)
 
                 out.append(x)
 
@@ -490,6 +488,14 @@ class FeatureFusionBlock(nn.Module):
         return output
 
 
+def _resize_layer_forward(layer: nn.Module, x: torch.Tensor) -> torch.Tensor:
+    if torch.jit.is_tracing() and x.dtype == torch.bfloat16 and isinstance(layer, nn.ConvTranspose2d):
+        # Strongly-typed TensorRT has no bf16 deconv for these shapes: run it in fp32, return bf16
+        with torch.autocast(device_type=device.type, enabled=False):
+            return layer(x.float()).to(x.dtype)
+    return layer(x)
+
+
 def custom_interpolate(
     x: torch.Tensor,
     size: Tuple[int, int] = None,
@@ -527,6 +533,11 @@ def custom_interpolate(
         ]
         x = torch.cat(interpolated_chunks, dim=0)
         return x.contiguous()
+    elif torch.jit.is_tracing() and x.dtype == torch.bfloat16:
+        # Strongly-typed TensorRT has no bf16 Resize: resample in fp32, return bf16
+        return nn.functional.interpolate(
+            x.float(), size=size, mode=mode, align_corners=align_corners
+        ).to(x.dtype)
     else:
         return nn.functional.interpolate(
             x, size=size, mode=mode, align_corners=align_corners

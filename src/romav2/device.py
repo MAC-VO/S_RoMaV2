@@ -32,3 +32,17 @@ def keep_autocast_in_trace() -> bool:
 def set_keep_autocast_in_trace(value: bool) -> None:
     global _KEEP_AUTOCAST_IN_TRACE
     _KEEP_AUTOCAST_IN_TRACE = value
+
+
+# Also keep the DPT head's bf16 autocast during export (default: head exported in fp32).
+# Its Resize ops are then computed in fp32 inside the trace (see `dpt.custom_interpolate`).
+_KEEP_DPT_AUTOCAST_IN_TRACE = False
+
+
+def keep_dpt_autocast_in_trace() -> bool:
+    return _KEEP_DPT_AUTOCAST_IN_TRACE
+
+
+def set_keep_dpt_autocast_in_trace(value: bool) -> None:
+    global _KEEP_DPT_AUTOCAST_IN_TRACE
+    _KEEP_DPT_AUTOCAST_IN_TRACE = value

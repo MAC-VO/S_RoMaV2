@@ -46,3 +46,17 @@ def keep_dpt_autocast_in_trace() -> bool:
 def set_keep_dpt_autocast_in_trace(value: bool) -> None:
     global _KEEP_DPT_AUTOCAST_IN_TRACE
     _KEEP_DPT_AUTOCAST_IN_TRACE = value
+
+
+# Under a bf16 trace, export the VGG BatchNorms and the coarsest refiner's depthwise conv + BatchNorm
+# in fp32. TensorRT otherwise applies BatchNorm on a bf16 tensor with bf16-rounded constants.
+_FP32_BATCHNORM_IN_TRACE = False
+
+
+def fp32_batchnorm_in_trace() -> bool:
+    return _FP32_BATCHNORM_IN_TRACE and _KEEP_AUTOCAST_IN_TRACE and torch.jit.is_tracing()
+
+
+def set_fp32_batchnorm_in_trace(value: bool) -> None:
+    global _FP32_BATCHNORM_IN_TRACE
+    _FP32_BATCHNORM_IN_TRACE = value

@@ -4,7 +4,7 @@ import torch
 from einops import rearrange
 from .normalizers import imagenet
 from .types import Normalizer, DescriptorName
-from .device import device, keep_autocast_in_trace
+from .device import device, keep_autocast_in_trace, fp32_batchnorm_in_trace
 from torch import nn
 from functools import partial
 import torchvision.models as models
@@ -145,7 +145,12 @@ class VGG(nn.Module):
                 if isinstance(layer, nn.MaxPool2d):
                     feats[scale] = x.permute(0, 2, 3, 1)
                     scale = scale * 2
-                x = layer(x)
+                if isinstance(layer, nn.BatchNorm2d) and fp32_batchnorm_in_trace():
+                    # Export only: BatchNorm on the fp32-cast bf16 conv output, as eager computes it
+                    with torch.autocast(device_type="cuda", enabled=False):
+                        x = layer(x.float()).to(torch.bfloat16)
+                else:
+                    x = layer(x)
             return feats
 
 

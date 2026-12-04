@@ -7,7 +7,7 @@ import torch
 import torch.nn as nn
 from .local_correlation import local_correlation
 from .geometry import get_normalized_grid
-from .device import device, keep_autocast_in_trace
+from .device import device, keep_autocast_in_trace, fp32_batchnorm_in_trace
 from .geometry import bhwc_grid_sample
 from .types import RefinersType, NormType
 
@@ -47,14 +47,23 @@ class Block(nn.Module):
         bn_momentum: float,
         enable_amp: bool,
         norm_type_name: NormType = "batch",
+        fp32_batchnorm_export: bool = False,
     ):
         super().__init__()
         self.conv_depthwise, self.norm, self.relu, self.conv_pointwise = create_block(
             in_dim, out_dim, kernel_size, bn_momentum, norm_type_name
         )
         self.enable_amp = enable_amp
+        self.fp32_batchnorm_export = fp32_batchnorm_export
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.fp32_batchnorm_export and self.enable_amp and fp32_batchnorm_in_trace():
+            # Export only: depthwise conv + BatchNorm + ReLU in fp32, pointwise conv in bf16
+            with torch.autocast(device_type=device.type, enabled=False):
+                x = self.relu(self.norm(self.conv_depthwise(x.float())))
+            x = x.to(torch.bfloat16)
+            with torch.autocast(device_type=device.type, dtype=torch.bfloat16):
+                return self.conv_pointwise(x)
         with torch.autocast(
             device_type=device.type, enabled=self.enable_amp and (not torch.jit.is_tracing() or keep_autocast_in_trace()), dtype=torch.bfloat16
         ):
@@ -102,6 +111,8 @@ class ConvRefiner(nn.Module):
             )
         )
         self.hidden_dim = hidden_dim
+        # Only the coarsest refiner's BatchNorm rounding in TensorRT shifts the covariance measurably
+        fp32_bn = cfg.patch_size == 4
         if cfg.block_type == "roma":
             self.block1 = Block(
                 in_dim=hidden_dim,
@@ -110,6 +121,7 @@ class ConvRefiner(nn.Module):
                 bn_momentum=cfg.bn_momentum,
                 kernel_size=cfg.kernel_size,
                 enable_amp=cfg.enable_amp,
+                fp32_batchnorm_export=fp32_bn,
             )
             self.hidden_blocks = nn.Sequential(
                 *[
@@ -120,6 +132,7 @@ class ConvRefiner(nn.Module):
                         bn_momentum=cfg.bn_momentum,
                         kernel_size=cfg.kernel_size,
                         enable_amp=cfg.enable_amp,
+                        fp32_batchnorm_export=fp32_bn,
                     )
                     for _ in range(cfg.hidden_blocks)
                 ]

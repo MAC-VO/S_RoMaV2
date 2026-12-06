@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from types import MethodType
 from typing import Any, Callable, Literal
 import torch
 from einops import rearrange
@@ -63,13 +64,17 @@ def wrap_model(
         for param in model.parameters():
             param.requires_grad = False
     model.frozen = frozen
-    type(model).forward = wrap_with_normalize(
-        func,
-        normalizer=normalizer,
-        patch_size=patch_size,
-        enable_amp=enable_amp,
-        frozen=frozen,
-        normalize_feats=normalize_feats,
+    # Bind to this instance: patching the class would make every model of that class run this one's `func`
+    model.forward = MethodType(
+        wrap_with_normalize(
+            func,
+            normalizer=normalizer,
+            patch_size=patch_size,
+            enable_amp=enable_amp,
+            frozen=frozen,
+            normalize_feats=normalize_feats,
+        ),
+        model,
     )
     return model
 
